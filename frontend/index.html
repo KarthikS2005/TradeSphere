@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TradeSphere — Distributed Stock Exchange & Trading Terminal</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Top Navigation & Engine Telemetry -->
+  <header class="topbar">
+    <div class="brand-group">
+      <div class="brand-logo">TS</div>
+      <div>
+        <div class="brand-title">TradeSphere <span class="badge-pro">TERMINAL</span></div>
+        <div class="brand-sub">Distributed Stock Exchange &amp; Trading Ecosystem</div>
+      </div>
+    </div>
+
+    <div class="ticker-wrap" aria-label="Live market ticker">
+      <div id="ticker-track" class="ticker-track"></div>
+    </div>
+
+    <div class="top-actions">
+      <div id="engine-pill" class="engine-pill offline">
+        <span class="dot"></span>
+        <span id="engine-text">Connecting...</span>
+      </div>
+      <div id="user-badge" class="user-badge hidden">
+        <span id="user-name-label"></span>
+        <button id="logout-btn" class="btn-ghost btn-sm" title="Sign out">Logout</button>
+      </div>
+      <button id="open-auth-btn" class="btn-primary btn-sm">Sign In / Register</button>
+    </div>
+  </header>
+
+  <!-- Main Trading Workspace -->
+  <main class="workspace">
+    <!-- Left Rail: Market Watch & Screener -->
+    <aside class="panel market-rail">
+      <div class="panel-head">
+        <h2>Market Watch</h2>
+        <div class="seg-tabs" id="watch-filter-tabs">
+          <button class="seg-btn active" data-filter="all">All (8)</button>
+          <button class="seg-btn" data-filter="watchlist">★ Watchlist</button>
+        </div>
+      </div>
+      <div class="search-box">
+        <input id="market-search" type="search" placeholder="Search symbol, company or sector..." autocomplete="off" />
+      </div>
+      <div id="stock-list" class="stock-list"></div>
+    </aside>
+
+    <!-- Center Stage: Chart + Level-2 Order Book -->
+    <section class="center-stage">
+      <!-- Selected Stock Header + KPIs -->
+      <div class="panel stock-hero">
+        <div class="hero-left">
+          <div class="hero-title-row">
+            <h1 id="hero-symbol">TCS</h1>
+            <span id="hero-sector" class="sector-chip">IT Services</span>
+            <button id="hero-watch-btn" class="star-btn" title="Toggle Watchlist">☆</button>
+          </div>
+          <div id="hero-company" class="hero-company">Tata Consultancy Services</div>
+        </div>
+        <div class="hero-price-box">
+          <div id="hero-price" class="hero-price">₹0.00</div>
+          <div id="hero-change" class="hero-change">+0.00 (+0.00%)</div>
+        </div>
+        <div class="hero-kpis">
+          <div class="kpi"><span class="k-label">Open</span><span id="kpi-open" class="k-val">—</span></div>
+          <div class="kpi"><span class="k-label">Day High</span><span id="kpi-high" class="k-val">—</span></div>
+          <div class="kpi"><span class="k-label">Day Low</span><span id="kpi-low" class="k-val">—</span></div>
+          <div class="kpi"><span class="k-label">Volume</span><span id="kpi-vol" class="k-val">—</span></div>
+          <div class="kpi"><span class="k-label">Circuit Band</span><span id="kpi-band" class="k-val">—</span></div>
+        </div>
+      </div>
+
+      <!-- Chart + Depth Grid -->
+      <div class="chart-depth-grid">
+        <div class="panel chart-panel">
+          <div class="panel-head">
+            <div class="chart-title-group">
+              <h2>Intraday Price Action</h2>
+              <span id="ohlc-readout" class="ohlc-readout">Hover chart for OHLCV</span>
+            </div>
+            <div class="seg-tabs" id="chart-mode-tabs">
+              <button class="seg-btn active" data-mode="candles">Candles</button>
+              <button class="seg-btn" data-mode="area">Area + SMA</button>
+            </div>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="price-chart"></canvas>
+          </div>
+        </div>
+
+        <div class="panel depth-panel">
+          <div class="panel-head">
+            <h2>Level-2 Order Book</h2>
+            <span id="depth-spread" class="spread-pill">Spread: ₹0.00</span>
+          </div>
+          <div class="depth-cols-head">
+            <span>Price (₹)</span><span>Qty</span><span>Orders</span>
+          </div>
+          <div id="depth-asks" class="depth-side asks"></div>
+          <div id="depth-mid" class="depth-mid">LTP ₹0.00</div>
+          <div id="depth-bids" class="depth-side bids"></div>
+          <div class="depth-hint">Click any price level to prefill Limit/Stop ticket</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Rail: Order Ticket & Quick Summary -->
+    <aside class="panel order-rail">
+      <div class="panel-head">
+        <h2>Order Ticket</h2>
+        <span id="ticket-symbol-pill" class="symbol-pill">TCS</span>
+      </div>
+
+      <div class="side-switch" id="side-switch">
+        <button class="side-btn buy active" data-side="BUY">BUY</button>
+        <button class="side-btn sell" data-side="SELL">SELL</button>
+      </div>
+
+      <div class="seg-tabs full-width" id="order-type-tabs">
+        <button class="seg-btn active" data-otype="MARKET">Market</button>
+        <button class="seg-btn" data-otype="LIMIT">Limit</button>
+        <button class="seg-btn" data-otype="STOP_SELL">Stop-Loss</button>
+      </div>
+
+      <form id="order-form" class="order-form">
+        <div class="field-group">
+          <label for="order-qty">Quantity (Shares)</label>
+          <input id="order-qty" type="number" min="1" max="100000" value="5" required />
+          <div class="quick-qtys">
+            <button type="button" data-q="1">1</button>
+            <button type="button" data-q="5">5</button>
+            <button type="button" data-q="10">10</button>
+            <button type="button" data-q="25">25</button>
+            <button type="button" data-q="max">Max</button>
+          </div>
+        </div>
+
+        <div id="limit-price-group" class="field-group hidden">
+          <label id="limit-price-label" for="order-limit-price">Limit Price (₹)</label>
+          <input id="order-limit-price" type="number" step="0.05" min="1" placeholder="0.00" />
+        </div>
+
+        <div class="ticket-summary">
+          <div class="sum-row"><span>Execution Price</span><strong id="est-price">₹0.00</strong></div>
+          <div class="sum-row"><span>Estimated Value</span><strong id="est-total">₹0.00</strong></div>
+          <div class="sum-row"><span>Available Cash</span><strong id="avail-cash">—</strong></div>
+          <div class="sum-row"><span>Available Shares</span><strong id="avail-shares">—</strong></div>
+        </div>
+
+        <button id="submit-order-btn" type="submit" class="btn-submit buy">Place BUY Market Order</button>
+      </form>
+
+      <div class="account-mini-card">
+        <div class="mini-title">Account Snapshot</div>
+        <div class="mini-grid">
+          <div><span class="k-label">Net Worth</span><strong id="mini-networth">—</strong></div>
+          <div><span class="k-label">Escrowed</span><strong id="mini-reserved">—</strong></div>
+          <div><span class="k-label">Unrealized P&amp;L</span><strong id="mini-upnl">—</strong></div>
+          <div><span class="k-label">Realized P&amp;L</span><strong id="mini-rpnl">—</strong></div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Bottom Multi-Tab Analytics Dock -->
+    <section class="panel bottom-dock">
+      <div class="dock-header">
+        <div class="dock-tabs" id="dock-tabs">
+          <button class="dock-tab active" data-tab="portfolio">Portfolio &amp; P&amp;L</button>
+          <button class="dock-tab" data-tab="orders">Open Orders <span id="open-orders-badge" class="count-pill">0</span></button>
+          <button class="dock-tab" data-tab="alerts">Price Alerts <span id="alerts-badge" class="count-pill">0</span></button>
+          <button class="dock-tab" data-tab="history">Trade History</button>
+          <button class="dock-tab" data-tab="leaderboard">Leaderboard</button>
+        </div>
+      </div>
+
+      <!-- Portfolio Tab -->
+      <div id="tab-portfolio" class="tab-pane active">
+        <div id="portfolio-kpis" class="portfolio-kpis">
+          <div class="p-stat"><span>Available Cash</span><strong id="pf-cash">₹0.00</strong></div>
+          <div class="p-stat"><span>Escrowed Cash</span><strong id="pf-reserved">₹0.00</strong></div>
+          <div class="p-stat"><span>Holdings Value</span><strong id="pf-holdings">₹0.00</strong></div>
+          <div class="p-stat"><span>Total Net Worth</span><strong id="pf-networth">₹0.00</strong></div>
+          <div class="p-stat"><span>Unrealized P&amp;L</span><strong id="pf-upnl">₹0.00</strong></div>
+          <div class="p-stat"><span>Realized P&amp;L</span><strong id="pf-rpnl">₹0.00</strong></div>
+        </div>
+        <div id="allocation-bar" class="allocation-bar" title="Portfolio Allocation"></div>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Symbol</th><th>Total Qty</th><th>Available</th><th>Avg Cost</th>
+                <th>LTP</th><th>Market Value</th><th>Unrealized P&amp;L</th><th>Return %</th><th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="holdings-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Open Orders Tab -->
+      <div id="tab-orders" class="tab-pane">
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>Order ID</th><th>Time</th><th>Type</th><th>Symbol</th><th>Qty</th><th>Filled</th><th>Target Price</th><th>Status</th><th>Action</th></tr>
+            </thead>
+            <tbody id="orders-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Price Alerts Tab -->
+      <div id="tab-alerts" class="tab-pane">
+        <form id="alert-form" class="inline-form">
+          <select id="alert-symbol"></select>
+          <select id="alert-cond">
+            <option value="ABOVE">Crosses ABOVE (≥)</option>
+            <option value="BELOW">Drops BELOW (≤)</option>
+          </select>
+          <input id="alert-price" type="number" step="0.05" min="1" placeholder="Target Price ₹" required />
+          <button type="submit" class="btn-primary btn-sm">Create Price Alert</button>
+        </form>
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>Alert ID</th><th>Symbol</th><th>Condition</th><th>Target Price</th><th>Status</th><th>Timestamp</th><th>Action</th></tr>
+            </thead>
+            <tbody id="alerts-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- History Tab -->
+      <div id="tab-history" class="tab-pane">
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>Time</th><th>Side</th><th>Symbol</th><th>Qty</th><th>Exec Price</th><th>Total</th><th>Realized P&amp;L</th></tr>
+            </thead>
+            <tbody id="history-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Leaderboard Tab -->
+      <div id="tab-leaderboard" class="tab-pane">
+        <div class="table-scroll">
+          <table>
+            <thead>
+              <tr><th>Rank</th><th>Trader</th><th>Net Worth</th><th>ROI %</th><th>Realized P&amp;L</th><th>Total Trades</th></tr>
+            </thead>
+            <tbody id="leaderboard-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Authentication Modal -->
+  <div id="auth-modal" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <div class="brand-title">Welcome to TradeSphere</div>
+          <p class="modal-sub">Sign in or create a simulated trading account with ₹100,000.00 virtual cash.</p>
+        </div>
+        <button id="close-auth-btn" class="btn-ghost btn-sm">✕</button>
+      </div>
+
+      <div class="seg-tabs full-width" id="auth-mode-tabs">
+        <button class="seg-btn active" data-auth="login">Login</button>
+        <button class="seg-btn" data-auth="register">Register</button>
+      </div>
+
+      <form id="auth-form" class="auth-form">
+        <div class="field-group">
+          <label for="auth-username">Username (3-20 alphanumeric chars)</label>
+          <input id="auth-username" type="text" required minlength="3" maxlength="20" pattern="[A-Za-z0-9_]{3,20}" placeholder="e.g. arjun_trader" />
+        </div>
+        <div class="field-group">
+          <label for="auth-password">Password (min 4 chars)</label>
+          <input id="auth-password" type="password" required minlength="4" placeholder="••••••••" />
+        </div>
+        <div id="auth-error" class="auth-error hidden"></div>
+        <button id="auth-submit-btn" type="submit" class="btn-primary full">Sign In to Terminal</button>
+      </form>
+
+      <div class="demo-box">
+        <button id="demo-account-btn" type="button" class="btn-ghost full">⚡ Quick-Start: Create &amp; Login Demo Trader</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast-stack" class="toast-stack"></div>
+
+  <script src="charts.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

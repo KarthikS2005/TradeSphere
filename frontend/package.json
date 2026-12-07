@@ -1,0 +1,11 @@
+{
+  "name": "tradesphere-frontend",
+  "version": "2.0.0",
+  "description": "TradeSphere Web Trading Terminal & TCP-to-HTTP Bridge",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node tests/verify.mjs"
+  }
+}
