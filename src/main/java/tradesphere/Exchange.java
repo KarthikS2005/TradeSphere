@@ -1,6 +1,7 @@
 package tradesphere;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
@@ -35,6 +36,7 @@ public class Exchange {
     private final Path tradesFile = dataDir.resolve("trades.csv");
     private final Path ordersFile = dataDir.resolve("orders.csv");
     private final Random random = new Random();
+    private DynamoDbStore dynamoDbStore;
     private long nextOrderSeq = 1001;
     private long nextAlertSeq = 101;
 
@@ -146,11 +148,12 @@ public class Exchange {
     }
 
     static class Trade {
-        String time, user, side, symbol;
+        String id, time, user, side, symbol;
         int quantity;
         double price, total, pnl;
 
         Trade(String u, String side, String sym, int q, double p, double pnl) {
+            this.id = UUID.randomUUID().toString();
             this.time = LocalDateTime.now().format(TS_FMT);
             this.user = u;
             this.side = side;
@@ -172,14 +175,50 @@ public class Exchange {
         initStock("TATAMOTORS", "Tata Motors", "Automotive", 914.60);
         initStock("SBIN", "State Bank of India", "Banking", 812.35);
 
-        try {
-            Files.createDirectories(dataDir);
-            loadAccounts();
-            loadTrades();
-            loadOrders();
-            reconcileEscrow();
-        } catch (Exception e) {
-            System.err.println("Persistence load warning: " + e.getMessage());
+        String storageMode = System.getenv().getOrDefault("TRADESPHERE_STORAGE", "csv").trim();
+        if ("dynamodb".equalsIgnoreCase(storageMode)) {
+            String region = System.getenv().getOrDefault("AWS_REGION", "ap-south-1");
+            String tableName = System.getenv().getOrDefault("TRADESPHERE_DYNAMODB_TABLE", "TradeSphere");
+            dynamoDbStore = new DynamoDbStore(region, tableName);
+            try {
+                Files.createDirectories(dataDir);
+                DynamoDbStore.LoadedState state = dynamoDbStore.loadState();
+                for (Account account : state.accounts) {
+                    accounts.put(account.username, account);
+                }
+                trades.addAll(state.trades);
+                orders.addAll(state.orders);
+                if (!state.legacyImportComplete) {
+                    loadAccounts(true);
+                    loadTrades(true);
+                    loadOrders(true);
+                    sortPersistedState();
+                    reconcileEscrow();
+                    saveAccounts();
+                    saveTrades();
+                    saveOrders();
+                    dynamoDbStore.markLegacyImportComplete();
+                } else {
+                    sortPersistedState();
+                    reconcileEscrow();
+                }
+                Runtime.getRuntime().addShutdownHook(new Thread(dynamoDbStore::close, "dynamodb-client-shutdown"));
+            } catch (IOException | RuntimeException e) {
+                dynamoDbStore.close();
+                throw new IllegalStateException("Could not initialize DynamoDB persistence: " + e.getMessage(), e);
+            }
+        } else if ("csv".equalsIgnoreCase(storageMode)) {
+            try {
+                Files.createDirectories(dataDir);
+                loadAccounts();
+                loadTrades();
+                loadOrders();
+                reconcileEscrow();
+            } catch (IOException e) {
+                throw new IllegalStateException("Could not load CSV persistence: " + e.getMessage(), e);
+            }
+        } else {
+            throw new IllegalArgumentException("TRADESPHERE_STORAGE must be either csv or dynamodb");
         }
         MarketMakerBot.refreshLiquidity(this);
     }
@@ -834,10 +873,20 @@ public class Exchange {
     }
 
     private void loadAccounts() throws IOException {
+        loadAccounts(false);
+    }
+
+    private void loadAccounts(boolean strict) throws IOException {
         if (!Files.exists(accountsFile)) return;
-        for (String line : Files.readAllLines(accountsFile, StandardCharsets.UTF_8)) {
+        List<String> lines = Files.readAllLines(accountsFile, StandardCharsets.UTF_8);
+        for (int lineIndex = 0; lineIndex < lines.size(); lineIndex++) {
+            String line = lines.get(lineIndex);
+            if (line.isBlank()) continue;
             String[] p = line.split(",", -1);
-            if (p.length < 3) continue;
+            if (p.length < 3) {
+                if (strict) throw new IOException("Malformed accounts.csv row " + (lineIndex + 1));
+                continue;
+            }
             try {
                 Account a = new Account(p[0], p[1]);
                 a.cash = Double.parseDouble(p[2]);
@@ -860,45 +909,93 @@ public class Exchange {
                     }
                 }
                 accounts.put(a.username, a);
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                if (strict) throw new IOException("Malformed accounts.csv row " + (lineIndex + 1), e);
+            }
         }
     }
 
     private void loadTrades() throws IOException {
+        loadTrades(false);
+    }
+
+    private void loadTrades(boolean strict) throws IOException {
         if (!Files.exists(tradesFile)) return;
-        for (String line : Files.readAllLines(tradesFile, StandardCharsets.UTF_8)) {
+        List<String> lines = Files.readAllLines(tradesFile, StandardCharsets.UTF_8);
+        for (int lineIndex = 0; lineIndex < lines.size(); lineIndex++) {
+            String line = lines.get(lineIndex);
+            if (line.isBlank()) continue;
             String[] p = line.split(",", -1);
-            if (p.length < 7) continue;
+            if (p.length < 7) {
+                if (strict) throw new IOException("Malformed trades.csv row " + (lineIndex + 1));
+                continue;
+            }
             try {
                 double pnl = p.length >= 8 ? Double.parseDouble(p[7]) : 0.0;
                 Trade t = new Trade(p[1], p[2], p[3], Integer.parseInt(p[4]), Double.parseDouble(p[5]), pnl);
+                t.id = UUID.nameUUIDFromBytes((lineIndex + "|" + line).getBytes(StandardCharsets.UTF_8)).toString();
                 t.time = p[0];
+                t.total = Double.parseDouble(p[6]);
+                trades.removeIf(existing -> existing.id.equals(t.id));
                 trades.add(t);
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                if (strict) throw new IOException("Malformed trades.csv row " + (lineIndex + 1), e);
+            }
         }
     }
 
     private void loadOrders() throws IOException {
+        loadOrders(false);
+    }
+
+    private void loadOrders(boolean strict) throws IOException {
         if (!Files.exists(ordersFile)) return;
         long maxSeq = 1000;
-        for (String line : Files.readAllLines(ordersFile, StandardCharsets.UTF_8)) {
+        List<String> lines = Files.readAllLines(ordersFile, StandardCharsets.UTF_8);
+        for (int lineIndex = 0; lineIndex < lines.size(); lineIndex++) {
+            String line = lines.get(lineIndex);
+            if (line.isBlank()) continue;
             String[] p = line.split(",", -1);
-            if (p.length < 8) continue;
+            if (p.length < 8) {
+                if (strict) throw new IOException("Malformed orders.csv row " + (lineIndex + 1));
+                continue;
+            }
             try {
                 Order o = new Order(p[0], p[2], p[3], p[4], Integer.parseInt(p[5]), Double.parseDouble(p[7]));
                 o.time = p[1];
                 o.filledQty = Integer.parseInt(p[6]);
                 o.status = p.length >= 9 ? p[8] : "OPEN";
+                orders.removeIf(existing -> existing.id.equals(o.id));
                 orders.add(o);
                 if (o.id.startsWith("ORD-")) {
                     maxSeq = Math.max(maxSeq, Long.parseLong(o.id.substring(4)));
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                if (strict) throw new IOException("Malformed orders.csv row " + (lineIndex + 1), e);
+            }
+        }
+        nextOrderSeq = maxSeq + 1;
+    }
+
+    private void sortPersistedState() {
+        trades.sort(Comparator.comparing((Trade trade) -> trade.time).reversed());
+        orders.sort(Comparator.comparing((Order order) -> order.time).reversed());
+        long maxSeq = 1000;
+        for (Order order : orders) {
+            if (order.id.startsWith("ORD-")) {
+                try {
+                    maxSeq = Math.max(maxSeq, Long.parseLong(order.id.substring(4)));
+                } catch (NumberFormatException ignored) {}
+            }
         }
         nextOrderSeq = maxSeq + 1;
     }
 
     private void saveAccounts() {
+        if (dynamoDbStore != null) {
+            dynamoDbStore.saveAccounts(accounts.values());
+            return;
+        }
         try {
             List<String> lines = new ArrayList<>();
             for (Account a : accounts.values()) {
@@ -914,11 +1011,15 @@ public class Exchange {
             }
             Files.write(accountsFile, lines, StandardCharsets.UTF_8);
         } catch (IOException e) {
-            System.err.println("Could not save accounts: " + e.getMessage());
+            throw new UncheckedIOException("Could not save accounts", e);
         }
     }
 
     private void saveTrades() {
+        if (dynamoDbStore != null) {
+            dynamoDbStore.saveTrades(trades);
+            return;
+        }
         try {
             List<String> lines = new ArrayList<>();
             for (Trade t : trades) {
@@ -927,11 +1028,15 @@ public class Exchange {
             }
             Files.write(tradesFile, lines, StandardCharsets.UTF_8);
         } catch (IOException e) {
-            System.err.println("Could not save trades: " + e.getMessage());
+            throw new UncheckedIOException("Could not save trades", e);
         }
     }
 
     private void saveOrders() {
+        if (dynamoDbStore != null) {
+            dynamoDbStore.saveOrders(orders);
+            return;
+        }
         try {
             List<String> lines = new ArrayList<>();
             for (Order o : orders) {
@@ -940,7 +1045,7 @@ public class Exchange {
             }
             Files.write(ordersFile, lines, StandardCharsets.UTF_8);
         } catch (IOException e) {
-            System.err.println("Could not save orders: " + e.getMessage());
+            throw new UncheckedIOException("Could not save orders", e);
         }
     }
 }

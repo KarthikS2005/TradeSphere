@@ -4,6 +4,10 @@ services:
     image: tradesphere:local
     restart: unless-stopped
     init: true
+    environment:
+      TRADESPHERE_STORAGE: ${TRADESPHERE_STORAGE:-csv}
+      TRADESPHERE_DYNAMODB_TABLE: ${TRADESPHERE_DYNAMODB_TABLE:-TradeSphere}
+      AWS_REGION: ${AWS_REGION:-ap-south-1}
     ports:
       - "127.0.0.1:8080:8080"
       - "127.0.0.1:5050:5050"

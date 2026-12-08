@@ -174,24 +174,27 @@ TradeSphere/
 
 ### Option C: AWS EC2 (Private Docker Deployment)
 
-The Docker setup builds the Java 17 exchange and serves the web dashboard/API from the same container. Persistent CSV data is stored in a Docker volume, not baked into the image. The ports are published on the EC2 loopback interface only, so access them through an SSH tunnel. This is a private/testing deployment, not a public production service.
+The Docker setup builds the Java 17 exchange and serves the web dashboard/API from the same container. Local runs default to CSV persistence. For AWS, set `TRADESPHERE_STORAGE=dynamodb`, `TRADESPHERE_DYNAMODB_TABLE=TradeSphere`, and `AWS_REGION=ap-south-1`; DynamoDB uses a pay-per-request table with string partition/sort keys (`pk`/`sk`). The first DynamoDB startup imports the EC2 data volume's CSV ledgers once and records a migration marker. It does not upload the developer's local `data/` directory, and it leaves the EC2 CSV files in place as a backup.
+
+Give the EC2 instance an IAM role scoped to the DynamoDB table with only `dynamodb:Scan`, `dynamodb:BatchWriteItem`, and `dynamodb:PutItem`; do not put AWS keys in the image or container environment. Set the instance metadata hop limit to `2` so the container can use the instance role. Create CloudWatch alarms for EC2 `CPUUtilization` at or above 80% for 5 minutes and `StatusCheckFailed` at or above 1. These alarms are console-only unless an SNS notification action is explicitly configured.
 
 1. In AWS region **`ap-south-1` (Mumbai)**, create an EC2 instance and security group that allows SSH (`22/tcp`) only from your current IP. Do not add inbound rules for `5050` or `8080`. Ensure the instance has enough EBS disk space and review current AWS pricing before launching.
-2. Install Docker Engine and the Docker Compose v2 plugin on the instance.
-3. From this project directory in PowerShell, copy the app sources and Docker files (replace the key path and public IP):
+2. Create the DynamoDB table with `pk` (partition key) and `sk` (sort key), using on-demand billing. Create and attach the scoped EC2 instance role before starting the application in DynamoDB mode.
+3. Install Docker Engine on the instance. If using Docker Compose, install its v2 plugin too; Amazon Linux package installs may not include it.
+4. From this project directory in PowerShell, copy the app sources and Docker files (replace the key path and public IP):
    ```powershell
    ssh -i C:\path\to\key.pem ec2-user@<EC2_PUBLIC_IP> "mkdir -p ~/tradesphere"
    scp -i C:\path\to\key.pem -r Dockerfile compose.yaml .dockerignore src frontend ec2-user@<EC2_PUBLIC_IP>:~/tradesphere/
-   ssh -i C:\path\to\key.pem ec2-user@<EC2_PUBLIC_IP> "cd ~/tradesphere && docker compose up --build -d"
+   ssh -i C:\path\to\key.pem ec2-user@<EC2_PUBLIC_IP> "cd ~/tradesphere && printf 'TRADESPHERE_STORAGE=dynamodb\nTRADESPHERE_DYNAMODB_TABLE=TradeSphere\nAWS_REGION=ap-south-1\n' > .env && docker compose up --build -d"
    ```
-4. Open an SSH tunnel from your computer:
+5. Open an SSH tunnel from your computer:
    ```powershell
    ssh -i C:\path\to\key.pem -N -L 8080:127.0.0.1:8080 -L 5050:127.0.0.1:5050 ec2-user@<EC2_PUBLIC_IP>
    ```
    While it is running, open **http://localhost:8080** for the dashboard. The Swing client can connect to `localhost:5050`.
-5. Check status with `docker compose ps` on the instance. The `tradesphere-data` volume survives container replacement; back it up before replacing or terminating the EC2 instance. Do not use `docker compose down --volumes` unless you intend to delete that data.
+6. Check status with `docker compose ps` on the instance. The `tradesphere-data` volume survives container replacement; back it up before replacing or terminating the EC2 instance. Do not use `docker compose down --volumes` unless you intend to delete that data. When finished, terminate EC2, delete the DynamoDB table and CloudWatch alarms, remove the EC2 instance profile and role, and delete the SSH key pair and local private key. The EC2 root volume is deleted on termination; DynamoDB, alarms, IAM resources, and the key pair are not.
 
-The app's current HTTP API is unencrypted by itself and uses educational SHA-256 password hashing. Keep the security group private as above and access it over SSH only. Public/domain-based HTTPS deployment requires additional security work and a separate cost review. This setup starts with a fresh Docker volume; it does not copy the local `data/*.csv` files.
+The app's current HTTP API is unencrypted by itself and uses educational SHA-256 password hashing. Keep the security group private as above and access it over SSH only. Public/domain-based HTTPS deployment requires additional security work and a separate cost review. DynamoDB on-demand usage, CloudWatch alarms, EC2, EBS, and public IPv4 can incur charges; Free Tier and budget alerts do not guarantee a hard spending cap.
 
 ---
 

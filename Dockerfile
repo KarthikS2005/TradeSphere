@@ -1,9 +1,9 @@
-FROM eclipse-temurin:17-jdk-alpine AS build
+FROM maven:3.9.9-eclipse-temurin-17-alpine AS build
 
 WORKDIR /workspace
+COPY pom.xml ./
 COPY src ./src
-RUN mkdir -p /app/classes \
-    && javac --release 17 -encoding UTF-8 -d /app/classes src/main/java/tradesphere/*.java
+RUN mvn -B package
 
 FROM eclipse-temurin:17-jre-alpine
 
@@ -13,9 +13,9 @@ RUN addgroup -S tradesphere \
     && mkdir -p /app/data \
     && chown -R tradesphere:tradesphere /app
 
-COPY --from=build --chown=tradesphere:tradesphere /app/classes ./classes
+COPY --from=build --chown=tradesphere:tradesphere /workspace/target/tradesphere.jar ./tradesphere.jar
 COPY --chown=tradesphere:tradesphere frontend ./frontend
 
 USER tradesphere
 EXPOSE 5050 8080
-ENTRYPOINT ["java", "-cp", "/app/classes", "tradesphere.TradeSphereServer", "5050", "8080"]
+ENTRYPOINT ["java", "-cp", "/app/tradesphere.jar", "tradesphere.TradeSphereServer", "5050", "8080"]
