@@ -25,6 +25,11 @@
 
   <dependencies>
     <dependency>
+      <groupId>com.amazonaws</groupId>
+      <artifactId>aws-lambda-java-core</artifactId>
+      <version>1.2.3</version>
+    </dependency>
+    <dependency>
       <groupId>software.amazon.awssdk</groupId>
       <artifactId>dynamodb</artifactId>
     </dependency>
@@ -42,6 +47,16 @@
 
   <build>
     <finalName>tradesphere</finalName>
+    <resources>
+      <resource>
+        <directory>frontend</directory>
+        <targetPath>frontend</targetPath>
+        <excludes>
+          <exclude>tests/**</exclude>
+          <exclude>package.json</exclude>
+        </excludes>
+      </resource>
+    </resources>
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>

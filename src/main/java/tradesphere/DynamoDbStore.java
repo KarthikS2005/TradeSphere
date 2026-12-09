@@ -64,6 +64,7 @@ final class DynamoDbStore implements AutoCloseable {
                     case ACCOUNT -> state.accounts.add(accountFromItem(item));
                     case TRADE -> state.trades.add(tradeFromItem(item));
                     case ORDER -> state.orders.add(orderFromItem(item));
+                    case "LOGIN" -> { }
                     case META -> state.legacyImportComplete = true;
                     default -> throw new IllegalStateException("Unknown DynamoDB record type: " + type);
                 }
@@ -98,6 +99,14 @@ final class DynamoDbStore implements AutoCloseable {
             items.add(orderItem(order));
         }
         batchPut(items);
+    }
+
+    void saveLogin(String username) {
+        String time = java.time.Instant.now().toString();
+        Map<String, AttributeValue> item = baseItem("LOGIN#" + username, time + "#" + UUID.randomUUID(), "LOGIN");
+        item.put("username", stringValue(username));
+        item.put("time", stringValue(time));
+        client.putItem(PutItemRequest.builder().tableName(tableName).item(item).build());
     }
 
     void markLegacyImportComplete() {

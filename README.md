@@ -67,6 +67,8 @@ Real-world financial exchanges solve hard systems-engineering problems every mil
 ### 🤖 Phase 5: Automated Market Maker Bot & Upgraded Swing Client
 - 🦾 **Market Maker Liquidity Simulator (`MarketMakerBot.java`):** Continuously quotes 4 bid and 4 ask liquidity levels around every stock's live price so Level-2 Order Books remain realistic and responsive without distorting the human trader leaderboard.
 - 🖥️ **Upgraded Java Swing Desktop Client (`TradeSphereClient.java`):** Enhanced with 5 tabs (**Market & Order Book**, **Portfolio & P&L**, **Open Orders & Alerts**, **Trade History**, **Leaderboard**), live Level-2 depth split pane, and Market/Limit/Stop-Loss order controls.
+- ☁️ **CloudWatch Trading Activity Alerts:** Emits structured events for new account registrations, successful logins, and completed buy/sell fills; the CloudWatch template creates one-minute alarms for each event.
+- ☁️ **Lambda Web Deployment:** Serves the web terminal and REST API through API Gateway and Lambda, with one batched dashboard snapshot and a scheduled idle tick.
 
 ---
 
@@ -116,6 +118,9 @@ Real-world financial exchanges solve hard systems-engineering problems every mil
 TradeSphere/
 ├── pom.xml                                  # Maven build config (Java 17)
 ├── README.md                                # Complete project guide & docs
+├── cloudwatch-alerts.yaml                   # Log group, event metrics & CloudWatch alarms
+├── compose.cloudwatch.yaml                  # AWS CloudWatch Logs driver override
+├── template.yaml                            # API Gateway, Lambda, IAM and EventBridge deployment
 ├── start-server.bat / start-server.sh       # Compile & launch Java TCP (:5050) + HTTP (:8080) server
 ├── start-client.bat / start-client.sh       # Compile & launch Java Swing Desktop Client
 ├── start-frontend.bat / start-frontend.sh   # Launch Node.js Web Terminal (:3000)
@@ -131,6 +136,7 @@ TradeSphere/
 │       └── verify.mjs                       # Automated end-to-end API & trading flow test suite
 └── src/main/java/tradesphere/
     ├── Exchange.java                        # Core synchronized exchange, matching, P&L, candles, CSV I/O
+    ├── LambdaHandler.java                   # API Gateway / EventBridge Lambda adapter
     ├── MarketMakerBot.java                  # Automated Level-2 bid/ask liquidity generator
     ├── HttpApiServer.java                   # Built-in JDK 17 HTTP REST gateway + static file server
     ├── TradeSphereServer.java               # Multi-threaded TCP socket server (:5050) + HTTP (:8080)
@@ -176,7 +182,37 @@ TradeSphere/
 
 The Docker setup builds the Java 17 exchange and serves the web dashboard/API from the same container. Local runs default to CSV persistence. For AWS, set `TRADESPHERE_STORAGE=dynamodb`, `TRADESPHERE_DYNAMODB_TABLE=TradeSphere`, and `AWS_REGION=ap-south-1`; DynamoDB uses a pay-per-request table with string partition/sort keys (`pk`/`sk`). The first DynamoDB startup imports the EC2 data volume's CSV ledgers once and records a migration marker. It does not upload the developer's local `data/` directory, and it leaves the EC2 CSV files in place as a backup.
 
-Give the EC2 instance an IAM role scoped to the DynamoDB table with only `dynamodb:Scan`, `dynamodb:BatchWriteItem`, and `dynamodb:PutItem`; do not put AWS keys in the image or container environment. Set the instance metadata hop limit to `2` so the container can use the instance role. Create CloudWatch alarms for EC2 `CPUUtilization` at or above 80% for 5 minutes and `StatusCheckFailed` at or above 1. These alarms are console-only unless an SNS notification action is explicitly configured.
+Give the EC2 instance an IAM role scoped to the DynamoDB table with only `dynamodb:Scan`, `dynamodb:BatchWriteItem`, and `dynamodb:PutItem`; do not put AWS keys in the image or container environment. Set the instance metadata hop limit to `2` so the container can use the instance role. Add this statement to that role for application log delivery (replace `<ACCOUNT_ID>`):
+
+```json
+{
+  "Effect": "Allow",
+  "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+  "Resource": "arn:aws:logs:ap-south-1:<ACCOUNT_ID>:log-group:/tradesphere/application:log-stream:*"
+}
+```
+
+Create CloudWatch alarms for EC2 `CPUUtilization` at or above 80% for 5 minutes and `StatusCheckFailed` at or above 1.
+
+The application writes JSON audit events to standard output for account registration, successful login, and **filled** buy/sell trades (including limit/stop fills). It does not log passwords. Deploy the application log group, metric filters, and four event alarms with CloudFormation:
+
+```powershell
+aws cloudformation deploy --template-file cloudwatch-alerts.yaml --stack-name tradesphere-alerts --region ap-south-1
+```
+
+By default, alarms are visible in the CloudWatch console. To receive notifications, create an SNS topic, confirm an email subscription to it, and pass its ARN when deploying:
+
+```powershell
+aws cloudformation deploy --template-file cloudwatch-alerts.yaml --stack-name tradesphere-alerts --region ap-south-1 --parameter-overrides NotificationTopicArn=<SNS_TOPIC_ARN>
+```
+
+After the stack has created the log group, start/redeploy the container with the CloudWatch logging override:
+
+```powershell
+docker compose -f compose.yaml -f compose.cloudwatch.yaml up --build -d
+```
+
+The alarms trigger on one or more matching events in a 60-second period. Order alerts mean an order was **executed**, not merely submitted or left waiting in the order book. CloudWatch Logs retains application events for 30 days; logs include usernames, symbols, and trade quantities/prices.
 
 1. In AWS region **`ap-south-1` (Mumbai)**, create an EC2 instance and security group that allows SSH (`22/tcp`) only from your current IP. Do not add inbound rules for `5050` or `8080`. Ensure the instance has enough EBS disk space and review current AWS pricing before launching.
 2. Create the DynamoDB table with `pk` (partition key) and `sk` (sort key), using on-demand billing. Create and attach the scoped EC2 instance role before starting the application in DynamoDB mode.
@@ -184,8 +220,8 @@ Give the EC2 instance an IAM role scoped to the DynamoDB table with only `dynamo
 4. From this project directory in PowerShell, copy the app sources and Docker files (replace the key path and public IP):
    ```powershell
    ssh -i C:\path\to\key.pem ec2-user@<EC2_PUBLIC_IP> "mkdir -p ~/tradesphere"
-   scp -i C:\path\to\key.pem -r Dockerfile compose.yaml .dockerignore src frontend ec2-user@<EC2_PUBLIC_IP>:~/tradesphere/
-   ssh -i C:\path\to\key.pem ec2-user@<EC2_PUBLIC_IP> "cd ~/tradesphere && printf 'TRADESPHERE_STORAGE=dynamodb\nTRADESPHERE_DYNAMODB_TABLE=TradeSphere\nAWS_REGION=ap-south-1\n' > .env && docker compose up --build -d"
+   scp -i C:\path\to\key.pem -r Dockerfile compose.yaml compose.cloudwatch.yaml .dockerignore src frontend ec2-user@<EC2_PUBLIC_IP>:~/tradesphere/
+   ssh -i C:\path\to\key.pem ec2-user@<EC2_PUBLIC_IP> "cd ~/tradesphere && printf 'TRADESPHERE_STORAGE=dynamodb\nTRADESPHERE_DYNAMODB_TABLE=TradeSphere\nAWS_REGION=ap-south-1\n' > .env && docker compose -f compose.yaml -f compose.cloudwatch.yaml up --build -d"
    ```
 5. Open an SSH tunnel from your computer:
    ```powershell
@@ -194,7 +230,38 @@ Give the EC2 instance an IAM role scoped to the DynamoDB table with only `dynamo
    While it is running, open **http://localhost:8080** for the dashboard. The Swing client can connect to `localhost:5050`.
 6. Check status with `docker compose ps` on the instance. The `tradesphere-data` volume survives container replacement; back it up before replacing or terminating the EC2 instance. Do not use `docker compose down --volumes` unless you intend to delete that data. When finished, terminate EC2, delete the DynamoDB table and CloudWatch alarms, remove the EC2 instance profile and role, and delete the SSH key pair and local private key. The EC2 root volume is deleted on termination; DynamoDB, alarms, IAM resources, and the key pair are not.
 
+#### SSH connection timed out
+
+A connection timeout usually means the SSH network path is blocked; a bad key normally produces `Permission denied (publickey)` after connecting. From PowerShell, check that port 22 is reachable:
+
+```powershell
+Test-NetConnection <EC2_PUBLIC_IP> -Port 22
+```
+
+If it fails, verify the instance is running and has a public IPv4 address, its subnet route table has a route to an Internet Gateway, and its security group allows inbound TCP 22 only from your current public IP with `/32`. Also check network ACL return traffic and whether your local network blocks outbound SSH. Use the correct login name for the AMI (`ec2-user` for Amazon Linux, `ubuntu` for Ubuntu) and the matching key file. Do not open SSH to `0.0.0.0/0` or share the private key. If port 22 is reachable but SSH still fails, capture the final lines of `ssh -vvv -i C:\path\to\key.pem ec2-user@<EC2_PUBLIC_IP>` output, omitting paths or other details you consider private.
+
 The app's current HTTP API is unencrypted by itself and uses educational SHA-256 password hashing. Keep the security group private as above and access it over SSH only. Public/domain-based HTTPS deployment requires additional security work and a separate cost review. DynamoDB on-demand usage, CloudWatch alarms, EC2, EBS, and public IPv4 can incur charges; Free Tier and budget alerts do not guarantee a hard spending cap.
+
+### Option D: AWS Lambda (Web Terminal + REST API)
+
+This deployment is for the browser terminal only. Lambda/API Gateway does not expose the long-lived TCP socket used by the Swing client, so the desktop client is not supported. The Lambda function serializes requests (`ReservedConcurrentExecutions: 1`) and the browser polls a single `/api/snapshot` endpoint. While requests are active, they advance the market at most every 2 seconds; EventBridge advances it once per minute while idle. As with a server restart, a Lambda cold start resets in-memory market prices, price alerts, and login sessions; accounts, orders, and trades remain in DynamoDB.
+
+Use a least-privilege IAM Identity Center profile, not the AWS root user. Create the CloudWatch log group and activity alarms first, then build and deploy from the repository root with AWS SAM CLI and Docker installed:
+
+```powershell
+aws cloudformation deploy --template-file cloudwatch-alerts.yaml --stack-name tradesphere-alerts --region ap-south-1 --profile tradesphere
+sam build --use-container
+sam deploy --guided --region ap-south-1 --profile tradesphere --capabilities CAPABILITY_IAM
+```
+
+In the SAM prompts, keep `DynamoDbTableName` set to the existing `TradeSphere` table. The stack creates the HTTPS HTTP API, Lambda execution role/function, and one-minute EventBridge schedule. The function role is scoped to the table and application log group. Lambda request throttling and DynamoDB/CloudWatch/API Gateway usage can incur charges; this single-concurrency setup is intended for a small educational demo, not production trading.
+
+To remove the Lambda stack, use the stack name chosen during `sam deploy --guided`, then remove the separate alarms stack. The DynamoDB table is not owned by either stack; delete it separately only if you intend to permanently erase its account, order, and trade data:
+
+```powershell
+sam delete --stack-name <SAM_STACK_NAME> --region ap-south-1 --profile tradesphere
+aws cloudformation delete-stack --stack-name tradesphere-alerts --region ap-south-1 --profile tradesphere
+```
 
 ---
 
@@ -217,7 +284,7 @@ node frontend/tests/verify.mjs
 - **Analytics & Tools:** `PORTFOLIO`, `HISTORY`, `WATCHLIST`, `WATCH_ADD|<sym>`, `WATCH_REMOVE|<sym>`, `ALERTS`, `ALERT_ADD|<sym>|<ABOVE|BELOW>|<price>`, `ALERT_DEL|<alertId>`
 
 ### 🌐 HTTP REST API (Ports `8080` Java / `3000` Node Bridge)
-- `GET /api/health` • `GET /api/market` • `GET /api/depth?symbol=TCS` • `GET /api/candles?symbol=TCS` • `GET /api/leaderboard`
+- `GET /api/health` • `GET /api/snapshot?symbol=TCS` • `GET /api/market` • `GET /api/depth?symbol=TCS` • `GET /api/candles?symbol=TCS` • `GET /api/leaderboard`
 - `POST /api/register` • `POST /api/login` • `POST /api/logout`
 - `GET /api/portfolio` • `GET /api/orders` • `GET /api/history` • `GET /api/watchlist` • `GET /api/alerts`
 - `POST /api/order` • `POST /api/orders/cancel` • `POST /api/watchlist` • `POST /api/alerts` • `POST /api/alerts/delete`

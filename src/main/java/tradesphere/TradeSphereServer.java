@@ -136,6 +136,9 @@ public class TradeSphereServer {
                 } catch (Exception e) {
                     response = "ERR|Request failed: " + e.getMessage();
                 }
+                if (p[0].matches("BUY|SELL|LIMIT_BUY|LIMIT_SELL|STOP_SELL|CANCEL")) {
+                    Exchange.audit(response.startsWith("OK|") ? "ORDER_ACCEPTED" : "ORDER_REJECTED", loggedIn, p[0] + " " + response);
+                }
                 out.println(response);
             }
         } catch (IOException e) {

@@ -1,0 +1,89 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: TradeSphere HTTP terminal on Lambda with a scheduled market tick
+
+Parameters:
+  DynamoDbTableName:
+    Type: String
+    Default: TradeSphere
+    Description: Existing TradeSphere DynamoDB table with pk and sk keys
+
+Resources:
+  TradeSphereApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: $default
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowHeaders:
+          - Content-Type
+          - X-Auth-Token
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+
+  TradeSphereFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: java-maven
+      BuildProperties:
+        MavenGoals:
+          - package
+    Properties:
+      CodeUri: .
+      Handler: tradesphere.LambdaHandler::handleRequest
+      Runtime: java17
+      MemorySize: 1024
+      Timeout: 30
+      ReservedConcurrentExecutions: 1
+      LoggingConfig:
+        LogFormat: Text
+        LogGroup: /tradesphere/application
+      Environment:
+        Variables:
+          TRADESPHERE_STORAGE: dynamodb
+          TRADESPHERE_DYNAMODB_TABLE: !Ref DynamoDbTableName
+          TRADESPHERE_DATA_DIR: /tmp/tradesphere-data
+          TRADESPHERE_TICK_ON_REQUEST: "true"
+          TRADESPHERE_LAMBDA: "true"
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Scan
+                - dynamodb:BatchWriteItem
+                - dynamodb:PutItem
+              Resource: !Sub arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/${DynamoDbTableName}
+            - Effect: Allow
+              Action:
+                - logs:CreateLogStream
+                - logs:PutLogEvents
+              Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/tradesphere/application:log-stream:*
+      Events:
+        RootApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TradeSphereApi
+            Path: /
+            Method: ANY
+            PayloadFormatVersion: "2.0"
+        ProxyApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TradeSphereApi
+            Path: /{proxy+}
+            Method: ANY
+            PayloadFormatVersion: "2.0"
+        IdleMarketTick:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 minute)
+            Enabled: true
+
+Outputs:
+  TradeSphereApiUrl:
+    Description: HTTPS endpoint for the web terminal and REST API
+    Value: !Sub https://${TradeSphereApi}.execute-api.${AWS::Region}.amazonaws.com/

@@ -22,6 +22,8 @@ public class HttpApiServer {
     private final Exchange exchange;
     private final int port;
     private final Path frontendDir;
+    private final boolean tickOnRequest = Boolean.parseBoolean(
+            System.getenv().getOrDefault("TRADESPHERE_TICK_ON_REQUEST", "false"));
     private final Map<String, String> sessions = new ConcurrentHashMap<>();
 
     public HttpApiServer(Exchange exchange, int port) {
@@ -33,7 +35,16 @@ public class HttpApiServer {
     public HttpServer start() throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
         server.setExecutor(Executors.newCachedThreadPool());
-        server.createContext("/api/", this::handleApi);
+        server.createContext("/api/", he -> {
+            try {
+                handleApi(he);
+            } finally {
+                int code = he.getResponseCode();
+                if (!"GET".equals(he.getRequestMethod()) || code >= 400) {
+                    Exchange.audit("HTTP_REQUEST", "", he.getRequestMethod() + " " + he.getRequestURI().getPath() + " " + code);
+                }
+            }
+        });
         server.createContext("/", this::handleStatic);
         server.start();
         System.out.println("TradeSphere Web & REST API running on http://localhost:" + port);
@@ -46,6 +57,7 @@ public class HttpApiServer {
             he.sendResponseHeaders(204, -1);
             return;
         }
+        if (tickOnRequest) exchange.tickIfDue();
 
         String path = he.getRequestURI().getPath();
         String method = he.getRequestMethod().toUpperCase(Locale.ROOT);
@@ -55,7 +67,17 @@ public class HttpApiServer {
 
         try {
             if ("GET".equals(method) && "/api/health".equals(path)) {
-                sendJson(he, 200, "{\"ok\":true,\"engine\":\"java-exchange\",\"tcpPort\":" + TradeSphereServer.PORT + "}");
+                sendJson(he, 200, healthToJson());
+                return;
+            }
+            if ("GET".equals(method) && "/api/snapshot".equals(path)) {
+                String symbol = query.getOrDefault("symbol", "TCS");
+                String depth = exchange.depth(symbol);
+                if (depth.startsWith("ERR|")) {
+                    sendProtocolResult(he, depth);
+                    return;
+                }
+                sendJson(he, 200, snapshotToJson(symbol, user));
                 return;
             }
             if ("POST".equals(method) && "/api/register".equals(path)) {
@@ -137,12 +159,15 @@ public class HttpApiServer {
                 } else {
                     res = exchange.order(user, type, symbol, qty);
                 }
+                Exchange.audit(res.startsWith("OK|") ? "ORDER_ACCEPTED" : "ORDER_REJECTED", user, res);
                 sendProtocolResult(he, res);
                 return;
             }
             if ("POST".equals(method) && "/api/orders/cancel".equals(path)) {
                 Map<String, String> body = parseJsonBody(readBody(he));
-                sendProtocolResult(he, exchange.cancelOrder(user, body.getOrDefault("orderId", "")));
+                String res = exchange.cancelOrder(user, body.getOrDefault("orderId", ""));
+                Exchange.audit(res.startsWith("OK|") ? "ORDER_CANCELLED" : "CANCEL_REJECTED", user, res);
+                sendProtocolResult(he, res);
                 return;
             }
             if ("GET".equals(method) && "/api/watchlist".equals(path)) {
@@ -185,25 +210,64 @@ public class HttpApiServer {
         } catch (NumberFormatException nfe) {
             sendJson(he, 400, "{\"ok\":false,\"error\":\"Invalid numeric field\"}");
         } catch (Exception ex) {
-            sendJson(he, 500, "{\"ok\":false,\"error\":\"" + esc(ex.getMessage()) + "\"}");
+            Exchange.audit("HTTP_ERROR", user, method + " " + path + " " + ex);
+            sendJson(he, 500, "{\"ok\":false,\"error\":\"Internal server error\"}");
         }
     }
 
     private void handleStatic(HttpExchange he) throws IOException {
         String rawPath = he.getRequestURI().getPath();
         if ("/".equals(rawPath)) rawPath = "/index.html";
-        Path target = frontendDir.resolve(rawPath.substring(1)).normalize();
-        if (!target.startsWith(frontendDir) || !Files.exists(target) || Files.isDirectory(target)) {
+        String relativePath = rawPath.substring(1);
+        Path target = frontendDir.resolve(relativePath).normalize();
+        if (!target.startsWith(frontendDir)) {
             byte[] notFound = "Frontend file not found. Make sure frontend/ exists.".getBytes(StandardCharsets.UTF_8);
             he.sendResponseHeaders(404, notFound.length);
             try (OutputStream os = he.getResponseBody()) { os.write(notFound); }
             return;
         }
+        byte[] bytes;
+        if (Files.isRegularFile(target)) {
+            bytes = Files.readAllBytes(target);
+        } else {
+            try (InputStream resource = HttpApiServer.class.getResourceAsStream("/frontend/" + relativePath)) {
+                if (resource == null) {
+                    byte[] notFound = "Frontend file not found.".getBytes(StandardCharsets.UTF_8);
+                    he.sendResponseHeaders(404, notFound.length);
+                    try (OutputStream os = he.getResponseBody()) { os.write(notFound); }
+                    return;
+                }
+                bytes = resource.readAllBytes();
+            }
+        }
         String contentType = guessContentType(target.toString());
-        byte[] bytes = Files.readAllBytes(target);
         he.getResponseHeaders().set("Content-Type", contentType);
         he.sendResponseHeaders(200, bytes.length);
         try (OutputStream os = he.getResponseBody()) { os.write(bytes); }
+    }
+
+    private static String healthToJson() {
+        if (Boolean.parseBoolean(System.getenv().getOrDefault("TRADESPHERE_LAMBDA", "false"))) {
+            return "{\"ok\":true,\"engine\":\"java-lambda\"}";
+        }
+        return "{\"ok\":true,\"engine\":\"java-exchange\",\"tcpPort\":" + TradeSphereServer.PORT + "}";
+    }
+
+    private String snapshotToJson(String symbol, String user) {
+        StringBuilder json = new StringBuilder("{\"ok\":true,\"health\":")
+                .append(healthToJson())
+                .append(",\"market\":").append(marketToJson(exchange.market()))
+                .append(",\"depth\":").append(depthToJson(exchange.depth(symbol)))
+                .append(",\"candles\":").append(candlesToJson(exchange.candles(symbol)))
+                .append(",\"leaderboard\":").append(leaderboardToJson(exchange.leaderboard()));
+        if (user != null) {
+            json.append(",\"portfolio\":").append(portfolioToJson(exchange.portfolio(user)))
+                    .append(",\"orders\":").append(ordersToJson(exchange.orders(user)))
+                    .append(",\"history\":").append(historyToJson(exchange.history(user)))
+                    .append(",\"watchlist\":").append(watchlistToJson(exchange.watchlist(user)))
+                    .append(",\"alerts\":").append(alertsToJson(exchange.alerts(user)));
+        }
+        return json.append('}').toString();
     }
 
     private static String guessContentType(String p) {

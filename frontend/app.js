@@ -24,6 +24,7 @@ const $ = (id) => document.getElementById(id);
 const fmtINR = (n) => `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 const chart = new window.TradeSpherePriceChart($('price-chart'), $('ohlc-readout'));
+let snapshotInFlight = false;
 
 function toast(msg, kind = 'ok') {
   const el = document.createElement('div');
@@ -76,15 +77,12 @@ function signOut(callApi = true) {
 // ============================================================================
 // Data Sync & Rendering
 // ============================================================================
-async function syncPublicData() {
+async function syncSnapshot() {
+  if (snapshotInFlight) return;
+  snapshotInFlight = true;
   try {
-    const [{ data: health }, { data: mkt }, { data: depth }, { data: candles }, { data: lb }] = await Promise.all([
-      api('/api/health'),
-      api('/api/market'),
-      api(`/api/depth?symbol=${encodeURIComponent(state.selectedSymbol)}`),
-      api(`/api/candles?symbol=${encodeURIComponent(state.selectedSymbol)}`),
-      api('/api/leaderboard'),
-    ]);
+    const { data } = await api(`/api/snapshot?symbol=${encodeURIComponent(state.selectedSymbol)}`);
+    const { health, market: mkt, depth, candles, leaderboard: lb } = data;
 
     const pill = $('engine-pill');
     if (health?.ok) {
@@ -94,7 +92,9 @@ async function syncPublicData() {
         ? 'Java TCP :5050 Connected'
         : health.engine === 'java-exchange'
           ? 'Java Exchange Direct'
-          : 'Standalone Node Engine';
+          : health.engine === 'java-lambda'
+            ? 'AWS Lambda'
+            : 'Standalone Node Engine';
     }
 
     if (mkt?.ok) {
@@ -111,55 +111,52 @@ async function syncPublicData() {
       state.leaderboard = lb.traders || [];
       renderLeaderboard();
     }
+    if (state.token) {
+      const { portfolio: pf, orders: ord, history: hist, watchlist: wl, alerts: al } = data;
+      if (pf?.ok) {
+        state.portfolio = pf;
+        renderPortfolio();
+        updateTicketEstimate();
+      }
+      if (ord?.ok) {
+        state.orders = ord.orders || [];
+        renderOrders();
+      }
+      if (hist?.ok) {
+        state.history = hist.trades || [];
+        renderHistory();
+      }
+      if (wl?.ok) {
+        state.watchlist = wl.symbols || [];
+        renderStockList();
+        renderHero();
+      }
+      if (al?.ok) {
+        state.alerts = al.alerts || [];
+        for (const a of state.alerts) {
+          if (a.status === 'TRIGGERED' && !state.notifiedAlerts.has(a.id)) {
+            state.notifiedAlerts.add(a.id);
+            toast(`🔔 Alert Triggered: ${a.symbol} ${a.condition} ${fmtINR(a.targetPrice)}`, 'alert');
+          }
+        }
+        renderAlerts();
+      }
+    }
   } catch {
     $('engine-pill').classList.remove('online');
     $('engine-pill').classList.add('offline');
     $('engine-text').textContent = 'Server Offline';
+  } finally {
+    snapshotInFlight = false;
   }
 }
 
-async function syncPrivateData() {
-  if (!state.token) return;
-  try {
-    const [{ data: pf }, { data: ord }, { data: hist }, { data: wl }, { data: al }] = await Promise.all([
-      api('/api/portfolio'),
-      api('/api/orders'),
-      api('/api/history'),
-      api('/api/watchlist'),
-      api('/api/alerts'),
-    ]);
+async function syncPublicData() {
+  return syncSnapshot();
+}
 
-    if (pf?.ok) {
-      state.portfolio = pf;
-      renderPortfolio();
-      updateTicketEstimate();
-    }
-    if (ord?.ok) {
-      state.orders = ord.orders || [];
-      renderOrders();
-    }
-    if (hist?.ok) {
-      state.history = hist.trades || [];
-      renderHistory();
-    }
-    if (wl?.ok) {
-      state.watchlist = wl.symbols || [];
-      renderStockList();
-      renderHero();
-    }
-    if (al?.ok) {
-      state.alerts = al.alerts || [];
-      for (const a of state.alerts) {
-        if (a.status === 'TRIGGERED' && !state.notifiedAlerts.has(a.id)) {
-          state.notifiedAlerts.add(a.id);
-          toast(`🔔 Alert Triggered: ${a.symbol} ${a.condition} ${fmtINR(a.targetPrice)}`, 'alert');
-        }
-      }
-      renderAlerts();
-    }
-  } catch {
-    // ignore transient poll errors
-  }
+async function syncPrivateData() {
+  return syncSnapshot();
 }
 
 function renderTicker() {
@@ -669,9 +666,7 @@ $('alerts-tbody').addEventListener('click', async (e) => {
 
 // Boot
 updateAuthUI();
-syncPublicData();
-syncPrivateData();
+syncSnapshot();
 setInterval(() => {
-  syncPublicData();
-  syncPrivateData();
+  syncSnapshot();
 }, 2000);

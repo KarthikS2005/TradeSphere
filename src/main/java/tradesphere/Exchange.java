@@ -31,7 +31,7 @@ public class Exchange {
     private final List<Trade> trades = new ArrayList<>();
     private final List<Order> orders = new ArrayList<>();
     private final List<PriceAlert> alerts = new ArrayList<>();
-    private final Path dataDir = Paths.get("data");
+    private final Path dataDir = Paths.get(System.getenv().getOrDefault("TRADESPHERE_DATA_DIR", "data"));
     private final Path accountsFile = dataDir.resolve("accounts.csv");
     private final Path tradesFile = dataDir.resolve("trades.csv");
     private final Path ordersFile = dataDir.resolve("orders.csv");
@@ -39,6 +39,7 @@ public class Exchange {
     private DynamoDbStore dynamoDbStore;
     private long nextOrderSeq = 1001;
     private long nextAlertSeq = 101;
+    private long lastTickMillis = System.currentTimeMillis();
 
     static class Account {
         String username, passwordHash;
@@ -264,7 +265,34 @@ public class Exchange {
         }
     }
 
+    private static void logAuditEvent(String eventType, String user, String side, String symbol, int quantity, double price) {
+        StringBuilder event = new StringBuilder("{\"eventType\":\"")
+                .append(jsonEscape(eventType))
+                .append("\",\"timestamp\":\"")
+                .append(LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME))
+                .append("\",\"username\":\"")
+                .append(jsonEscape(user))
+                .append('"');
+        if (side != null) {
+            event.append(",\"side\":\"").append(jsonEscape(side))
+                    .append("\",\"symbol\":\"").append(jsonEscape(symbol))
+                    .append("\",\"quantity\":").append(quantity)
+                    .append(",\"price\":").append(String.format(Locale.ROOT, "%.2f", price));
+        }
+        System.out.println(event.append('}'));
+    }
+
+    private static String jsonEscape(String value) {
+        return value == null ? "" : value.replaceAll("\\p{Cntrl}", " ").replace("\\", "\\\\").replace("\"", "\\\"");
+    }
+
     public synchronized String register(String user, String pass) {
+        String res = doRegister(user, pass);
+        if (res.startsWith("ERR|")) audit("REGISTER_FAILED", user, res);
+        return res;
+    }
+
+    private String doRegister(String user, String pass) {
         if (user == null || pass == null) return "ERR|Invalid registration input";
         user = user.trim();
         if (!user.matches("[A-Za-z0-9_]{3,20}") || pass.length() < 4) {
@@ -277,15 +305,29 @@ public class Exchange {
         a.watchlist.add("HDFCBANK");
         accounts.put(user, a);
         saveAccounts();
+        logAuditEvent("USER_REGISTERED", user, null, null, 0, 0.0);
         return "OK|Account created. Starting virtual cash: 100000.00";
     }
 
     public synchronized String login(String user, String pass) {
+        String res = doLogin(user, pass);
+        if (res.startsWith("ERR|")) audit("LOGIN_FAILED", user, res);
+        return res;
+    }
+
+    static void audit(String type, String user, String detail) {
+        System.out.println("{\"eventType\":\"" + type + "\",\"timestamp\":\"" + LocalDateTime.now()
+                + "\",\"username\":\"" + jsonEscape(user) + "\",\"detail\":\"" + jsonEscape(detail) + "\"}");
+    }
+
+    private String doLogin(String user, String pass) {
         if (user == null || pass == null) return "ERR|Invalid credentials";
         Account a = accounts.get(user.trim());
         if (a == null || !a.passwordHash.equals(hash(pass))) {
             return "ERR|Invalid username or password";
         }
+        if (dynamoDbStore != null) dynamoDbStore.saveLogin(a.username);
+        logAuditEvent("LOGIN_SUCCESS", a.username, null, null, 0, 0.0);
         return "OK|" + a.username;
     }
 
@@ -721,7 +763,14 @@ public class Exchange {
     }
 
     /** Market tick: random walk within circuit bands, OHLCV update, order matching, alerts & MM refresh. */
+    public synchronized boolean tickIfDue() {
+        if (System.currentTimeMillis() - lastTickMillis < 2000) return false;
+        tick();
+        return true;
+    }
+
     public synchronized void tick() {
+        lastTickMillis = System.currentTimeMillis();
         boolean anyExec = false;
         String candleTime = LocalDateTime.now().format(CANDLE_FMT);
 
@@ -818,6 +867,7 @@ public class Exchange {
         a.holdings.put(s.symbol, newQty);
         a.avgCost.put(s.symbol, round2(newAvg));
         trades.add(0, new Trade(a.username, sideLabel, s.symbol, qty, execPrice, 0.0));
+        logAuditEvent("ORDER_BUY_FILLED", a.username, sideLabel, s.symbol, qty, execPrice);
     }
 
     private double applySellFill(Account a, Stock s, int qty, double execPrice, String sideLabel, boolean fromReserved) {
@@ -838,6 +888,7 @@ public class Exchange {
         }
         a.cash = round2(a.cash + round2(execPrice * qty));
         trades.add(0, new Trade(a.username, sideLabel, s.symbol, qty, execPrice, pnl));
+        logAuditEvent("ORDER_SELL_FILLED", a.username, sideLabel, s.symbol, qty, execPrice);
         return pnl;
     }
 

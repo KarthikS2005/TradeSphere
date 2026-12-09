@@ -1,0 +1,11 @@
+services:
+  tradesphere:
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION:-ap-south-1}
+        awslogs-group: /tradesphere/application
+        awslogs-stream: tradesphere
+        awslogs-create-group: "false"
+        mode: non-blocking
+        max-buffer-size: 4m

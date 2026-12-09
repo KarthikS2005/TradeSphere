@@ -74,6 +74,14 @@ try {
 
   const candles = await req('/api/candles?symbol=TCS');
   assert.ok(candles.data.candles.length >= 24);
+  const publicSnapshot = await req('/api/snapshot?symbol=TCS');
+  assert.equal(publicSnapshot.status, 200);
+  assert.equal(publicSnapshot.data.market.stocks.length, 8);
+  assert.equal(publicSnapshot.data.depth.symbol, 'TCS');
+  const privateSnapshot = await req('/api/snapshot?symbol=TCS', { headers: auth });
+  assert.equal(privateSnapshot.status, 200);
+  assert.equal(privateSnapshot.data.portfolio.ok, true);
+  assert.deepEqual(privateSnapshot.data.watchlist.symbols, ['TCS', 'RELIANCE', 'HDFCBANK']);
   console.log('3. Market, Level-2 Depth & OHLCV Candles OK');
 
   // Market Buy
