@@ -1,0 +1,113 @@
+# Deploy AFTER cloudwatch-alerts.yaml (it creates the log group).
+AWSTemplateFormatVersion: "2010-09-09"
+Parameters:
+  KeyName: {Type: "AWS::EC2::KeyPair::KeyName"}
+  SshCidr: {Type: String, Description: "Your public IP followed by /32"}
+  AlertEmail: {Type: String}
+  Ami: {Type: "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>", Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}
+Resources:
+  Table:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: TradeSphere
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: pk, AttributeType: S}, {AttributeName: sk, AttributeType: S}]
+      KeySchema: [{AttributeName: pk, KeyType: HASH}, {AttributeName: sk, KeyType: RANGE}]
+  AppRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: "sts:AssumeRole"}]}
+      Policies:
+        - PolicyName: app
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: ["dynamodb:Scan", "dynamodb:BatchWriteItem", "dynamodb:PutItem"], Resource: !GetAtt Table.Arn}
+              - {Effect: Allow, Action: ["logs:CreateLogStream", "logs:PutLogEvents"], Resource: !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/tradesphere/application:*"}
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: {Roles: [!Ref AppRole]}
+  Sg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: SSH only
+      SecurityGroupIngress: [{IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref SshCidr}]
+  Server:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref Ami
+      InstanceType: t3.small
+      KeyName: !Ref KeyName
+      IamInstanceProfile: !Ref Profile
+      SecurityGroupIds: [!GetAtt Sg.GroupId]
+      MetadataOptions: {HttpTokens: required, HttpPutResponseHopLimit: 2}
+      Tags: [{Key: Name, Value: tradesphere}]
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          dnf install -y docker
+          systemctl enable --now docker
+          usermod -aG docker ec2-user
+  Topic:
+    Type: AWS::SNS::Topic
+    Properties:
+      Subscription: [{Protocol: email, Endpoint: !Ref AlertEmail}]
+  NotifyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: "sts:AssumeRole"}]}
+      ManagedPolicyArns: ["arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"]
+      Policies:
+        - PolicyName: publish
+          PolicyDocument: {Version: "2012-10-17", Statement: [{Effect: Allow, Action: "sns:Publish", Resource: !Ref Topic}]}
+  Notify:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.12
+      Handler: index.handler
+      Role: !GetAtt NotifyRole.Arn
+      Environment: {Variables: {TOPIC: !Ref Topic}}
+      Code:
+        ZipFile: |
+          import base64, gzip, json, os, boto3
+          sns = boto3.client("sns")
+          def handler(event, context):
+              data = json.loads(gzip.decompress(base64.b64decode(event["awslogs"]["data"])))
+              lines = [e["message"] for e in data["logEvents"]]
+              sns.publish(TopicArn=os.environ["TOPIC"], Subject="TradeSphere trades", Message="\n".join(lines)[:200000])
+  NotifyPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Notify
+      Action: lambda:InvokeFunction
+      Principal: logs.amazonaws.com
+      SourceAccount: !Ref "AWS::AccountId"
+  TradeSubscription:
+    Type: AWS::Logs::SubscriptionFilter
+    DependsOn: NotifyPermission
+    Properties:
+      LogGroupName: /tradesphere/application
+      FilterPattern: '{ ($.eventType = "ORDER_BUY_FILLED") || ($.eventType = "ORDER_SELL_FILLED") }'
+      DestinationArn: !GetAtt Notify.Arn
+  ErrorFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: /tradesphere/application
+      FilterPattern: '{ $.eventType = "HTTP_ERROR" }'
+      MetricTransformations: [{MetricName: HttpError, MetricNamespace: TradeSphere/Events, MetricValue: "1"}]
+  ErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties: {Namespace: TradeSphere/Events, MetricName: HttpError, Statistic: Sum, Period: 60, EvaluationPeriods: 1, Threshold: 1, ComparisonOperator: GreaterThanOrEqualToThreshold, TreatMissingData: notBreaching, AlarmActions: [!Ref Topic]}
+  NotifyErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties: {Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{Name: FunctionName, Value: !Ref Notify}], Statistic: Sum, Period: 60, EvaluationPeriods: 1, Threshold: 1, ComparisonOperator: GreaterThanOrEqualToThreshold, TreatMissingData: notBreaching, AlarmActions: [!Ref Topic]}
+  CpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties: {Namespace: AWS/EC2, MetricName: CPUUtilization, Dimensions: [{Name: InstanceId, Value: !Ref Server}], Statistic: Average, Period: 300, EvaluationPeriods: 1, Threshold: 80, ComparisonOperator: GreaterThanOrEqualToThreshold, AlarmActions: [!Ref Topic]}
+  StatusAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties: {Namespace: AWS/EC2, MetricName: StatusCheckFailed, Dimensions: [{Name: InstanceId, Value: !Ref Server}], Statistic: Maximum, Period: 60, EvaluationPeriods: 2, Threshold: 1, ComparisonOperator: GreaterThanOrEqualToThreshold, AlarmActions: [!Ref Topic]}
+Outputs:
+  PublicIp: {Value: !GetAtt Server.PublicIp}

@@ -1,0 +1,124 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: TradeSphere application event logs and CloudWatch alarms
+
+Parameters:
+  NotificationTopicArn:
+    Type: String
+    Default: ""
+    Description: Optional existing SNS topic ARN for alarm notifications
+
+Conditions:
+  HasNotificationTopic: !Not [!Equals [!Ref NotificationTopicArn, ""]]
+
+Resources:
+  ApplicationLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /tradesphere/application
+      RetentionInDays: 30
+
+  UserRegisteredMetric:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref ApplicationLogGroup
+      FilterPattern: '{ $.eventType = "USER_REGISTERED" }'
+      MetricTransformations:
+        - MetricName: UserRegistered
+          MetricNamespace: TradeSphere/Events
+          MetricValue: "1"
+
+  LoginSuccessMetric:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref ApplicationLogGroup
+      FilterPattern: '{ $.eventType = "LOGIN_SUCCESS" }'
+      MetricTransformations:
+        - MetricName: LoginSuccess
+          MetricNamespace: TradeSphere/Events
+          MetricValue: "1"
+
+  BuyFilledMetric:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref ApplicationLogGroup
+      FilterPattern: '{ $.eventType = "ORDER_BUY_FILLED" }'
+      MetricTransformations:
+        - MetricName: BuyOrderFilled
+          MetricNamespace: TradeSphere/Events
+          MetricValue: "1"
+
+  SellFilledMetric:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref ApplicationLogGroup
+      FilterPattern: '{ $.eventType = "ORDER_SELL_FILLED" }'
+      MetricTransformations:
+        - MetricName: SellOrderFilled
+          MetricNamespace: TradeSphere/Events
+          MetricValue: "1"
+
+  UserRegisteredAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A new TradeSphere account was registered
+      Namespace: TradeSphere/Events
+      MetricName: UserRegistered
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasNotificationTopic, [!Ref NotificationTopicArn], !Ref "AWS::NoValue"]
+
+  LoginSuccessAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A TradeSphere user successfully logged in
+      Namespace: TradeSphere/Events
+      MetricName: LoginSuccess
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasNotificationTopic, [!Ref NotificationTopicArn], !Ref "AWS::NoValue"]
+
+  BuyOrderFilledAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A TradeSphere buy order was filled
+      Namespace: TradeSphere/Events
+      MetricName: BuyOrderFilled
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasNotificationTopic, [!Ref NotificationTopicArn], !Ref "AWS::NoValue"]
+
+  SellOrderFilledAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A TradeSphere sell order was filled
+      Namespace: TradeSphere/Events
+      MetricName: SellOrderFilled
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: !If [HasNotificationTopic, [!Ref NotificationTopicArn], !Ref "AWS::NoValue"]
+
+Outputs:
+  ApplicationLogGroupName:
+    Value: !Ref ApplicationLogGroup
+  EventMetricsNamespace:
+    Value: TradeSphere/Events

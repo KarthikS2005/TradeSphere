@@ -823,6 +823,85 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'GET' && p === '/api/health') {
         return sendJson(res, 200, { ok: true, engine: javaUp ? 'java-tcp-bridge' : 'standalone-node-engine', tcpPort: JAVA_PORT });
       }
+      if (req.method === 'GET' && p === '/api/snapshot') {
+        const symbol = url.searchParams.get('symbol') || 'TCS';
+        let snapshot;
+        if (javaUp) {
+          const [marketRaw, depthRaw, candlesRaw, leaderboardRaw] = await tcpQuery([
+            'MARKET',
+            `DEPTH|${symbol}`,
+            `CANDLES|${symbol}`,
+            'LEADERBOARD',
+          ]);
+          const leaderboard = leaderboardRaw.split('|').slice(1).map((row) => {
+            const [rank, username, netWorth, roiPct, realizedPnl, trades] = row.split(',');
+            return { rank: Number(rank), username, netWorth: Number(netWorth), roiPct: Number(roiPct), realizedPnl: Number(realizedPnl), trades: Number(trades) };
+          });
+          snapshot = {
+            ok: true,
+            health: { ok: true, engine: 'java-tcp-bridge', tcpPort: JAVA_PORT },
+            market: parseProtocolMarket(marketRaw),
+            depth: parseProtocolDepth(depthRaw),
+            candles: parseProtocolCandles(candlesRaw),
+            leaderboard: { ok: true, traders: leaderboard },
+          };
+          if (!snapshot.depth.ok) return sendJson(res, 400, snapshot.depth);
+          if (session) {
+            const [portfolioRaw, ordersRaw, historyRaw, watchlistRaw, alertsRaw] = await Promise.all([
+              authedTcpCommand(session, 'PORTFOLIO'),
+              authedTcpCommand(session, 'ORDERS'),
+              authedTcpCommand(session, 'HISTORY'),
+              authedTcpCommand(session, 'WATCHLIST'),
+              authedTcpCommand(session, 'ALERTS'),
+            ]);
+            snapshot.portfolio = parseProtocolPortfolio(portfolioRaw);
+            snapshot.orders = {
+              ok: true,
+              orders: ordersRaw.split('|').slice(1).filter(Boolean).map((row) => {
+                const [id, time, type, symbol, quantity, filled, limitPrice, status] = row.split(',');
+                return { id, time, type, symbol, quantity: Number(quantity), filled: Number(filled), limitPrice: Number(limitPrice), status };
+              }),
+            };
+            snapshot.history = {
+              ok: true,
+              trades: historyRaw.split('|').slice(1).filter(Boolean).map((row) => {
+                const [time, side, symbol, quantity, price, total, pnl] = row.split(',');
+                return { time, side, symbol, quantity: Number(quantity), price: Number(price), total: Number(total), pnl: Number(pnl) };
+              }),
+            };
+            const symbols = watchlistRaw.split('|')[1];
+            snapshot.watchlist = { ok: true, symbols: symbols === '-' || !symbols ? [] : symbols.split(',') };
+            snapshot.alerts = {
+              ok: true,
+              alerts: alertsRaw.split('|').slice(1).filter(Boolean).map((row) => {
+                const [id, symbol, condition, targetPrice, status, timestamp] = row.split(',');
+                return { id, symbol, condition, targetPrice: Number(targetPrice), status, timestamp };
+              }),
+            };
+          }
+        } else {
+          const depth = standalone.depth(symbol);
+          if (!depth.ok) return sendJson(res, 400, depth);
+          snapshot = {
+            ok: true,
+            health: { ok: true, engine: 'standalone-node-engine' },
+            market: standalone.market(),
+            depth,
+            candles: standalone.candles(symbol),
+            leaderboard: standalone.leaderboard(),
+          };
+          if (session) {
+            const user = session.username;
+            const account = standalone.accounts.get(user);
+            snapshot.portfolio = standalone.portfolio(user);
+            snapshot.orders = { ok: true, orders: standalone.orders.filter((order) => order.user === user).slice(0, 100) };
+            snapshot.history = { ok: true, trades: standalone.trades.filter((trade) => trade.user === user).slice(0, 100) };
+            snapshot.watchlist = { ok: true, symbols: account ? [...account.watchlist] : [] };
+            snapshot.alerts = { ok: true, alerts: standalone.alerts.filter((alert) => alert.user === user) };
+          }
+        }
+        return sendJson(res, 200, snapshot);
+      }
       if (req.method === 'POST' && p === '/api/register') {
         const body = await readJsonBody(req);
         if (javaUp) {
